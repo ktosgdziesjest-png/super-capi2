@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { HighScoreModal } from './components/HighScoreModal';
 import { Hud } from './components/Hud';
+import { BluetoothLobby } from './components/BluetoothLobby';
 import { MobileControls } from './components/MobileControls';
 import { StatusModal } from './components/StatusModal';
 import { TitleScreen } from './components/TitleScreen';
@@ -13,6 +14,7 @@ import {
 } from './game/highscores';
 import { LEVELS } from './game/levels';
 import { clampLevelIndex } from './game/rules';
+import { BluetoothCoop, isAndroidApp, type BluetoothControl, type BluetoothRole } from './game/bluetooth';
 import { GameMode, HighScoreEntry, HudSnapshot, SkinId } from './game/types';
 
 const INITIAL_HUD: HudSnapshot = {
@@ -69,6 +71,14 @@ export default function App() {
   const [highScores, setHighScores] = useState<HighScoreEntry[]>(() => loadHighScores());
   const [showHighScores, setShowHighScores] = useState(false);
   const [scoreSaved, setScoreSaved] = useState(false);
+  const [showBluetoothLobby, setShowBluetoothLobby] = useState(false);
+  const [bluetoothRole, setBluetoothRole] = useState<BluetoothRole | null>(null);
+  const bluetoothRoleRef = useRef<BluetoothRole | null>(null);
+  const [bluetoothConnected, setBluetoothConnected] = useState(false);
+  const [bluetoothPeerName, setBluetoothPeerName] = useState('');
+  const [remoteFrame, setRemoteFrame] = useState('');
+  const [remoteHud, setRemoteHud] = useState<HudSnapshot | null>(null);
+  const hudRef = useRef(hud);
   const [showTouchControls, setShowTouchControls] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
     const params = new URLSearchParams(window.location.search);
@@ -109,6 +119,7 @@ export default function App() {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const engine = new GameEngine(canvas, (snapshot) => {
+      hudRef.current = snapshot;
       setHud(snapshot);
     });
     engineRef.current = engine;
@@ -145,9 +156,106 @@ export default function App() {
     };
   }, []);
 
+  useEffect(() => {
+    if (!isAndroidApp()) return;
+    let active = true;
+    let handles: Array<{ remove: () => Promise<void> }> = [];
+
+    void Promise.all([
+      BluetoothCoop.addListener('connection', (event) => {
+        if (!event.connected || !event.role) {
+          bluetoothRoleRef.current = null;
+          setBluetoothRole(null);
+          setBluetoothConnected(false);
+          setBluetoothPeerName('');
+          setRemoteFrame('');
+          setRemoteHud(null);
+          for (const control of ['left', 'right', 'down', 'jump', 'action'] as const) {
+            engineRef.current?.setRemoteVirtualInput(control, false);
+          }
+          return;
+        }
+
+        bluetoothRoleRef.current = event.role;
+        setBluetoothRole(event.role);
+        setBluetoothConnected(true);
+        setBluetoothPeerName(event.peerName ?? 'Telefon');
+        if (event.role === 'host') {
+          setMode('2p');
+          engineRef.current?.setMode('2p');
+        }
+      }),
+      BluetoothCoop.addListener('message', ({ data }) => {
+        try {
+          const message = JSON.parse(data) as {
+            type?: string;
+            control?: string;
+            pressed?: boolean;
+            image?: string;
+            hud?: HudSnapshot;
+          };
+          if (message.type === 'input' && bluetoothRoleRef.current === 'host') {
+            const controls: BluetoothControl[] = ['left', 'right', 'down', 'jump', 'action'];
+            if (controls.includes(message.control as BluetoothControl) && typeof message.pressed === 'boolean') {
+              engineRef.current?.setRemoteVirtualInput(message.control as BluetoothControl, message.pressed);
+            }
+          } else if (message.type === 'frame' && bluetoothRoleRef.current === 'guest') {
+            if (typeof message.image === 'string') setRemoteFrame(message.image);
+            if (message.hud) setRemoteHud(message.hud);
+          }
+        } catch {
+          // Ignore malformed Bluetooth messages and keep the game running.
+        }
+      }),
+    ]).then((registered) => {
+      if (active) handles = registered;
+      else registered.forEach((handle) => void handle.remove());
+    });
+
+    return () => {
+      active = false;
+      handles.forEach((handle) => void handle.remove());
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!bluetoothConnected || bluetoothRole !== 'host') return;
+    const source = canvasRef.current;
+    if (!source) return;
+
+    const frameCanvas = document.createElement('canvas');
+    frameCanvas.width = 480;
+    frameCanvas.height = 270;
+    const frameContext = frameCanvas.getContext('2d', { alpha: false });
+    if (!frameContext) return;
+    let sending = false;
+
+    const timer = window.setInterval(() => {
+      const currentCanvas = canvasRef.current;
+      if (sending || !currentCanvas || bluetoothRoleRef.current !== 'host') return;
+      try {
+        frameContext.drawImage(currentCanvas, 0, 0, frameCanvas.width, frameCanvas.height);
+        const message = JSON.stringify({
+          type: 'frame',
+          image: frameCanvas.toDataURL('image/jpeg', 0.42),
+          hud: hudRef.current,
+        });
+        sending = true;
+        void BluetoothCoop.send({ data: message })
+          .catch(() => undefined)
+          .finally(() => { sending = false; });
+      } catch {
+        sending = false;
+      }
+    }, 200);
+
+    return () => window.clearInterval(timer);
+  }, [bluetoothConnected, bluetoothRole]);
+
   const handleModeChange = (nextMode: GameMode) => {
-    setMode(nextMode);
-    engineRef.current?.setMode(nextMode);
+    const actualMode = bluetoothConnected && bluetoothRole === 'host' ? '2p' : nextMode;
+    setMode(actualMode);
+    engineRef.current?.setMode(actualMode);
   };
 
   const handleSkinChange = (playerId: 1 | 2, skin: SkinId) => {
@@ -164,7 +272,20 @@ export default function App() {
 
   const handleStart = () => {
     setShowHighScores(false);
+    if (bluetoothConnected && bluetoothRole === 'host') {
+      setMode('2p');
+      engineRef.current?.setMode('2p');
+    }
     engineRef.current?.startGame(levelIndex);
+  };
+
+  const sendRemoteInput = (control: BluetoothControl, pressed: boolean) => {
+    if (bluetoothRoleRef.current !== 'guest') return;
+    void BluetoothCoop.send({ data: JSON.stringify({ type: 'input', control, pressed }) }).catch(() => undefined);
+  };
+
+  const disconnectBluetooth = () => {
+    void BluetoothCoop.disconnect().catch(() => undefined);
   };
 
   const handleSaveScore = (name: string) => {
@@ -218,6 +339,7 @@ export default function App() {
           onSkinChange={handleSkinChange}
           onLevelChange={handleLevelChange}
           onOpenHighScores={() => setShowHighScores(true)}
+          onBluetoothCoop={() => setShowBluetoothLobby(true)}
           onStart={handleStart}
         />
       )}
@@ -261,6 +383,43 @@ export default function App() {
           entries={highScores}
           onClose={() => setShowHighScores(false)}
         />
+      )}
+
+      {bluetoothConnected && bluetoothRole === 'host' && hud.phase !== 'title' && (
+        <div className="fixed bottom-2 left-1/2 z-20 -translate-x-1/2 rounded-xl border-2 border-[#2C1A12] bg-[#FBF3D5]/95 px-3 py-1.5 text-xs font-bold text-[#2C1A12] shadow-lg">
+          Gracz 2: {bluetoothPeerName}
+          <button type="button" onClick={disconnectBluetooth} className="ml-2 rounded bg-[#F07D6C] px-2 py-0.5">Rozłącz</button>
+        </div>
+      )}
+
+      {showBluetoothLobby && (
+        <BluetoothLobby
+          connected={bluetoothConnected}
+          role={bluetoothRole}
+          peerName={bluetoothPeerName}
+          onClose={() => setShowBluetoothLobby(false)}
+        />
+      )}
+
+      {bluetoothConnected && bluetoothRole === 'guest' && (
+        <div className="fixed inset-0 z-20 overflow-hidden bg-[#101420]">
+          {remoteFrame ? (
+            <img src={remoteFrame} alt="Podgląd gry z telefonu gospodarza" className="absolute inset-0 h-full w-full object-contain" />
+          ) : (
+            <div className="absolute inset-0 flex items-center justify-center px-6 text-center font-display text-lg font-bold text-white">
+              Czekam na obraz gry od gospodarza…
+            </div>
+          )}
+          <div className="absolute inset-x-0 top-0 z-20 flex items-start justify-between gap-2 bg-[#172033dd] p-2 text-white shadow-lg" style={{ paddingTop: 'max(8px, env(safe-area-inset-top))' }}>
+            <div className="min-w-0 text-xs font-bold sm:text-sm">
+              <div className="truncate">Bluetooth co-op · {bluetoothPeerName}</div>
+              {remoteHud && <div className="truncate text-[#FFE59E]">{remoteHud.levelCode} · {remoteHud.levelName} · {remoteHud.totalScore} pkt</div>}
+            </div>
+            {remoteHud && <div className="hidden shrink-0 text-xs font-bold sm:block">{remoteHud.players.map((player) => `G${player.id}: ${player.hp} ♥`).join('  ')}</div>}
+            <button type="button" onClick={disconnectBluetooth} className="shrink-0 rounded-lg bg-[#F07D6C] px-2 py-1 text-xs font-bold text-[#2C1A12]">Rozłącz</button>
+          </div>
+          {remoteHud?.phase === 'playing' && <MobileControls onInput={sendRemoteInput} />}
+        </div>
       )}
     </div>
   );

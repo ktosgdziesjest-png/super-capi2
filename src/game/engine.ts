@@ -130,6 +130,8 @@ export class GameEngine {
   private keysJustPressed = new Set<string>();
   private virtualHeld = new Set<'left' | 'right' | 'down' | 'jump' | 'action'>();
   private virtualJustPressed = new Set<'jump' | 'action'>();
+  private remoteVirtualHeld = new Set<'left' | 'right' | 'down' | 'jump' | 'action'>();
+  private remoteVirtualJustPressed = new Set<'jump' | 'action'>();
   private resizeObserver: ResizeObserver | null = null;
 
   constructor(canvas: HTMLCanvasElement, onHudUpdate: (snapshot: HudSnapshot) => void) {
@@ -240,6 +242,7 @@ export class GameEngine {
           this.update(FIXED_DT);
           this.keysJustPressed.clear();
           this.virtualJustPressed.clear();
+          this.remoteVirtualJustPressed.clear();
           this.physicsAccum -= FIXED_DT;
         }
         this.render();
@@ -266,6 +269,8 @@ export class GameEngine {
     this.keysJustPressed.clear();
     this.virtualHeld.clear();
     this.virtualJustPressed.clear();
+    this.remoteVirtualHeld.clear();
+    this.remoteVirtualJustPressed.clear();
   };
 
   setVirtualInput(action: 'left' | 'right' | 'down' | 'jump' | 'action', pressed: boolean) {
@@ -278,6 +283,18 @@ export class GameEngine {
       sound.unlock();
     } else {
       this.virtualHeld.delete(action);
+    }
+  }
+
+  setRemoteVirtualInput(action: 'left' | 'right' | 'down' | 'jump' | 'action', pressed: boolean) {
+    if (pressed) {
+      const wasHeld = this.remoteVirtualHeld.has(action);
+      this.remoteVirtualHeld.add(action);
+      if (!wasHeld && (action === 'jump' || action === 'action')) {
+        this.remoteVirtualJustPressed.add(action);
+      }
+    } else {
+      this.remoteVirtualHeld.delete(action);
     }
   }
 
@@ -766,17 +783,19 @@ export class GameEngine {
     }
 
     const left = this.keysHeld.has('ArrowLeft');
-    const right = this.keysHeld.has('ArrowRight');
-    const up = this.keysHeld.has('ArrowUp');
-    const down = this.keysHeld.has('ArrowDown');
-    const jumpHeld = this.keysHeld.has('ArrowUp');
-    const jumpPressed = this.keysJustPressed.has('ArrowUp');
+    const right = this.keysHeld.has('ArrowRight') || this.remoteVirtualHeld.has('right');
+    const up = this.keysHeld.has('ArrowUp') || this.remoteVirtualHeld.has('jump');
+    const down = this.keysHeld.has('ArrowDown') || this.remoteVirtualHeld.has('down');
+    const jumpHeld = up;
+    const jumpPressed = this.keysJustPressed.has('ArrowUp') || this.remoteVirtualJustPressed.has('jump');
     const actionPressed =
       this.keysJustPressed.has('Enter') ||
       this.keysJustPressed.has('Slash') ||
-      this.keysJustPressed.has('ShiftRight');
+      this.keysJustPressed.has('ShiftRight') ||
+      this.remoteVirtualJustPressed.has('action');
     return {
-      moveX: (right ? 1 : 0) - (left ? 1 : 0),
+      moveX:
+        (right ? 1 : 0) - (left || this.remoteVirtualHeld.has('left') ? 1 : 0),
       moveY: (down ? 1 : 0) - (up ? 1 : 0),
       jumpHeld,
       jumpPressed,

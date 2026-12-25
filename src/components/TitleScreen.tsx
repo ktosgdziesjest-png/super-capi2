@@ -1,4 +1,4 @@
-import { ChevronLeft, ChevronRight, Lock, Skull, Trophy } from 'lucide-react';
+import { Bluetooth, ChevronLeft, ChevronRight, Lock, Skull, Trophy } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { BOSS_DEFS, SKIN_LIST } from '../game/constants';
 import { LEVELS, WORLDS } from '../game/levels';
@@ -18,6 +18,7 @@ interface TitleScreenProps {
   onSkinChange: (playerId: 1 | 2, skin: SkinId) => void;
   onLevelChange: (index: number) => void;
   onOpenHighScores: () => void;
+  onBluetoothCoop: () => void;
   onStart: () => void;
 }
 
@@ -42,6 +43,7 @@ export function TitleScreen({
   onSkinChange,
   onLevelChange,
   onOpenHighScores,
+  onBluetoothCoop,
   onStart,
 }: TitleScreenProps) {
   const initialSkinIdx = Math.max(
@@ -141,6 +143,14 @@ export function TitleScreen({
               2 Graczy Co-op
             </button>
           </div>
+
+          <button
+            type="button"
+            onClick={onBluetoothCoop}
+            className="btn-ink rounded-xl bg-[#9CC9F7] hover:bg-[#B4D7FC] px-3 sm:px-4 py-2 [@media(max-height:520px)]:py-1 font-display text-sm [@media(max-height:520px)]:text-xs font-bold text-[#2C1A12] cursor-pointer whitespace-nowrap flex items-center gap-1.5"
+          >
+            <Bluetooth size={16} /> Co-op Bluetooth
+          </button>
 
           <button
             type="button"
