@@ -273,7 +273,8 @@ public class BluetoothCoopPlugin extends Plugin {
         filter.addAction(BluetoothAdapter.ACTION_DISCOVERY_FINISHED);
         Context context = getContext();
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            context.registerReceiver(discoveryReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+            // Bluetooth discovery broadcasts come from the privileged Bluetooth process.
+            context.registerReceiver(discoveryReceiver, filter, Context.RECEIVER_EXPORTED);
         } else {
             context.registerReceiver(discoveryReceiver, filter);
         }
