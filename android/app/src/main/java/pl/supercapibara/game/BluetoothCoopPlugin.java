@@ -293,11 +293,7 @@ public class BluetoothCoopPlugin extends Plugin {
         JSArray result = new JSArray();
         Set<BluetoothDevice> devices = adapter.getBondedDevices();
         for (BluetoothDevice device : devices) {
-            try {
-                result.put(deviceToJson(device));
-            } catch (org.json.JSONException ignored) {
-                // Skip a device that cannot be represented in the bridge payload.
-            }
+            result.put(deviceToJson(device));
         }
         return result;
     }
